@@ -1,10 +1,12 @@
-import {ajax} from '../src/ajax';
-import adapter from '../src/AnalyticsAdapter';
-import adapterManager from '../src/adapterManager';
-import * as utils from '../src/utils';
+import { qualifiedAjaxBuilder } from '../src/ajax.js';
+import { MODULE_TYPE_ANALYTICS } from '../src/activities/modules.js';
+import adapter from '../libraries/analyticsAdapter/AnalyticsAdapter.js';
+import adapterManager from '../src/adapterManager.js';
+import * as utils from '../src/utils.js';
+import * as CONSTANTS from '../src/constants.js';
 
-const CONSTANTS = require('../src/constants.json');
-
+const analyticsCode = 'clickio';
+const ajax = qualifiedAjaxBuilder(MODULE_TYPE_ANALYTICS, analyticsCode);
 const analyticsType = 'endpoint';
 const endpointUrl = 'https://clickiocdn.com/utr/hb_stat_new/';
 
@@ -1328,8 +1330,8 @@ clickioAnalyticsAdapter.enableAnalytics = function (config) {
 };
 
 adapterManager.registerAnalyticsAdapter({
-    adapter: clickioAnalyticsAdapter,
-    code:    'clickio'
+  adapter: clickioAnalyticsAdapter,
+  code: analyticsCode
 });
 
 export default clickioAnalyticsAdapter;

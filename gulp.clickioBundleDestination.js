@@ -5,7 +5,7 @@ const path = require('path');
 const readline = require('readline');
 const gulp = require('gulp');
 const PluginError = require('plugin-error');
-const through = require('through2');
+const { Transform } = require('node:stream');
 
 const BUNDLE_DESTINATION_CONFIG = path.join(__dirname, '.clickio-bundle-destination.json');
 const ADAPTERS_CONFIG_FILE = 'clickio_pb_adapters.json';
@@ -55,11 +55,11 @@ async function getBundleDestination() {
 }
 
 function bundleFilesOnly(bundleFileName) {
-  return through.obj(function (file, _, done) {
-    if (file.basename === bundleFileName) {
-      this.push(file);
+  return new Transform({
+    objectMode: true,
+    transform(file, enc, done) {
+      done(null, file.basename === bundleFileName ? file : null);
     }
-    done();
   });
 }
 

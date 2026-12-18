@@ -4,6 +4,9 @@ import adapterManager from 'src/adapterManager.js';
 import { server } from 'test/mocks/xhr.js';
 import { EVENTS } from 'src/constants.js';
 import * as ajax from 'src/ajax.js';
+import * as refererDetection from 'src/refererDetection.js';
+import { config } from 'src/config.js';
+import * as utils from 'src/utils.js';
 
 const events = require('src/events');
 
@@ -188,6 +191,18 @@ describe('tercept analytics adapter', function () {
     }]
   };
 
+  // the sent URL comes from refererInfo; is_pl detection keys on the local window location
+  function stubHref(getHref) {
+    const refererStub = sinon.stub(refererDetection, 'getRefererInfo').callsFake(() => ({ frameLocation: getHref() }));
+    const locationStub = sinon.stub(utils, 'getWindowLocation').callsFake(() => ({ href: getHref() }));
+    return {
+      restore() {
+        refererStub.restore();
+        locationStub.restore();
+      }
+    };
+  }
+
   function emitFullAuction(id = AUCTION_ID) {
     const init = id === AUCTION_ID ? auctionInit : { ...auctionInit, auctionId: id };
     const req = id === AUCTION_ID ? bidRequested : {
@@ -274,6 +289,103 @@ describe('tercept analytics adapter', function () {
       expect(ai.host).to.be.a('string');
       expect(ai.path).to.be.a('string');
       expect(ai).to.have.property('search');
+    });
+
+    it('attaches the URL captured at auction start, not the live URL at flush time', function () {
+      terceptAnalyticsAdapter.disableAnalytics();
+      adapterManager.enableAnalytics({ provider: 'tercept', options: { ...initOptions, analyticsBatchTimeout: 2000 } });
+
+      let href = 'https://example.com/article-1';
+      const stub = stubHref(() => href);
+
+      events.emit(EVENTS.AUCTION_INIT, { ...auctionInit, auctionId: 'auction-1' });
+      events.emit(EVENTS.BID_REQUESTED, {
+        ...bidRequested, auctionId: 'auction-1', bids: [{ ...bidRequested.bids[0], auctionId: 'auction-1' }]
+      });
+      events.emit(EVENTS.AUCTION_END, { auctionId: 'auction-1' });
+
+      // in-page navigation while auction-1's batch delay is still pending
+      href = 'https://example.com/article-2';
+
+      clock.tick(2000);
+
+      const { auctionInit: ai } = JSON.parse(server.requests[0].requestBody);
+      expect(ai.path).to.equal('/article-1');
+
+      stub.restore();
+    });
+
+    describe('page URL', function () {
+      const bidderRefererInfo = { page: 'https://example.com/full/path?q=1', frameLocation: 'https://example.com/full/path?q=1' };
+      const initWithRefererInfo = {
+        ...auctionInit,
+        bidderRequests: [{ ...auctionInit.bidderRequests[0], refererInfo: bidderRefererInfo }]
+      };
+
+      afterEach(function () {
+        config.resetConfig();
+      });
+
+      it('reads host, path and search from refererInfo', function () {
+        const ownRefererInfo = { page: 'https://frame.example/page', frameLocation: 'https://frame.example:8080/some/path?q=2' };
+        const stub = sinon.stub(refererDetection, 'getRefererInfo').returns(ownRefererInfo);
+        try {
+          events.emit(EVENTS.AUCTION_INIT, initWithRefererInfo);
+          events.emit(EVENTS.BID_REQUESTED, bidRequested);
+          events.emit(EVENTS.AUCTION_END, auctionEnd);
+          events.emit(EVENTS.BID_WON, bidWon);
+          clock.tick(0);
+          const { bidWon: bw } = JSON.parse(server.requests[0].requestBody);
+          expect(bw).to.include({ host: 'frame.example', path: '/some/path', search: '?q=2' });
+          const { auctionInit: ai } = JSON.parse(server.requests[1].requestBody);
+          expect(ai).to.include({ host: 'frame.example', path: '/some/path', search: '?q=2' });
+        } finally {
+          stub.restore();
+        }
+      });
+
+      it('sends only the origin when transmitPageDetail is denied', function () {
+        config.setConfig({ pageDetail: { reduce: true } });
+        events.emit(EVENTS.AUCTION_INIT, initWithRefererInfo);
+        events.emit(EVENTS.BID_REQUESTED, bidRequested);
+        events.emit(EVENTS.AUCTION_END, auctionEnd);
+        events.emit(EVENTS.BID_WON, bidWon);
+        clock.tick(0);
+        const { bidWon: bw } = JSON.parse(server.requests[0].requestBody);
+        expect(bw).to.include({ host: window.location.hostname, path: '/', search: '' });
+        const { auctionInit: ai } = JSON.parse(server.requests[1].requestBody);
+        expect(ai).to.include({ host: window.location.hostname, path: '/', search: '' });
+      });
+
+      it('leaves out host, path and search when there is no frame location', function () {
+        const stub = sinon.stub(refererDetection, 'getRefererInfo').returns({ frameLocation: null });
+        try {
+          emitFullAuction();
+          clock.tick(0);
+          const { auctionInit: ai } = JSON.parse(server.requests[0].requestBody);
+          expect(ai).to.not.have.any.keys('host', 'path', 'search');
+        } finally {
+          stub.restore();
+        }
+      });
+
+      it('still sets is_pl after an in-page navigation when transmitPageDetail is denied', function () {
+        config.setConfig({ pageDetail: { reduce: true } });
+        let href = 'https://example.com/article-1';
+        const stub = sinon.stub(utils, 'getWindowLocation').callsFake(() => ({ href }));
+        try {
+          emitFullAuction();
+          clock.tick(0);
+          href = 'https://example.com/article-2';
+          emitFullAuction('auction-2');
+          clock.tick(0);
+          const p2 = JSON.parse(server.requests[1].requestBody);
+          expect(p2.bids[0].is_pl).to.equal(true);
+          expect(p2.auctionInit.path).to.equal('/');
+        } finally {
+          stub.restore();
+        }
+      });
     });
 
     it('includes initOptions in the payload', function () {
@@ -587,6 +699,144 @@ describe('tercept analytics adapter', function () {
       const p2 = JSON.parse(server.requests[1].requestBody);
       p2.bids.forEach(bid => expect(bid.is_pl).to.equal(false));
     });
+
+    it('sets is_pl true again after an in-page navigation changes the URL', function () {
+      let href = 'https://example.com/article';
+      const stub = stubHref(() => href);
+
+      emitFullAuction();
+      clock.tick(0);
+      const p1 = JSON.parse(server.requests[0].requestBody);
+      expect(p1.bids[0].is_pl).to.equal(true);
+
+      href = 'https://example.com/article?slide=2';
+      emitFullAuction('auction-2');
+      clock.tick(0);
+      const p2 = JSON.parse(server.requests[1].requestBody);
+      expect(p2.bids[0].is_pl).to.equal(true);
+
+      stub.restore();
+    });
+
+    it('does not set is_pl false for a second auction on the same URL after a navigation was already counted', function () {
+      let href = 'https://example.com/article';
+      const stub = stubHref(() => href);
+
+      emitFullAuction();
+      clock.tick(0);
+
+      href = 'https://example.com/article?slide=2';
+      emitFullAuction('auction-2');
+      clock.tick(0);
+
+      emitFullAuction('auction-3');
+      clock.tick(0);
+      const p3 = JSON.parse(server.requests[2].requestBody);
+      expect(p3.bids[0].is_pl).to.equal(false);
+
+      stub.restore();
+    });
+
+    it('captures the page URL at auction start, so a delayed flush is still attributed to the correct page', function () {
+      terceptAnalyticsAdapter.disableAnalytics();
+      adapterManager.enableAnalytics({ provider: 'tercept', options: { ...initOptions, analyticsBatchTimeout: 2000 } });
+
+      let href = 'https://example.com/article-1';
+      const stub = stubHref(() => href);
+
+      events.emit(EVENTS.AUCTION_INIT, { ...auctionInit, auctionId: 'auction-1' });
+      events.emit(EVENTS.BID_REQUESTED, {
+        ...bidRequested,
+        auctionId: 'auction-1',
+        bids: [{ ...bidRequested.bids[0], auctionId: 'auction-1' }]
+      });
+      events.emit(EVENTS.AUCTION_END, { auctionId: 'auction-1' });
+
+      // in-page navigation while auction-1's batch delay is still pending
+      href = 'https://example.com/article-2';
+
+      events.emit(EVENTS.AUCTION_INIT, { ...auctionInit, auctionId: 'auction-2' });
+      events.emit(EVENTS.BID_REQUESTED, {
+        ...bidRequested,
+        auctionId: 'auction-2',
+        bids: [{ ...bidRequested.bids[0], auctionId: 'auction-2' }]
+      });
+      events.emit(EVENTS.AUCTION_END, { auctionId: 'auction-2' });
+
+      clock.tick(2000);
+
+      const p1 = JSON.parse(server.requests[0].requestBody);
+      const p2 = JSON.parse(server.requests[1].requestBody);
+      expect(p1.bids[0].is_pl).to.equal(true);
+      expect(p2.bids[0].is_pl).to.equal(true);
+
+      stub.restore();
+    });
+
+    it('does not consume the page-load flag when an auction flushes with zero bids', function () {
+      events.emit(EVENTS.AUCTION_INIT, { ...auctionInit, auctionId: 'empty-auction' });
+      events.emit(EVENTS.AUCTION_END, { auctionId: 'empty-auction' });
+      clock.tick(0);
+      const p1 = JSON.parse(server.requests[0].requestBody);
+      expect(p1.bids).to.have.length(0);
+
+      emitFullAuction('auction-with-bids');
+      clock.tick(0);
+      const p2 = JSON.parse(server.requests[1].requestBody);
+      expect(p2.bids[0].is_pl).to.equal(true);
+    });
+
+    it('does not let a stale auction rewind the tracked page after a newer auction already flushed', function () {
+      let href = 'https://example.com/article-a';
+      const stub = stubHref(() => href);
+
+      // auction-1: first auction on page A, flushes immediately
+      events.emit(EVENTS.AUCTION_INIT, { ...auctionInit, auctionId: 'auction-1' });
+      events.emit(EVENTS.BID_REQUESTED, {
+        ...bidRequested, auctionId: 'auction-1', bids: [{ ...bidRequested.bids[0], auctionId: 'auction-1' }]
+      });
+      events.emit(EVENTS.AUCTION_END, { auctionId: 'auction-1' });
+      clock.tick(0);
+
+      // auction-2: a second, slower auction started on the same page A — its
+      // AUCTION_END is deliberately withheld so it flushes after auction-3
+      events.emit(EVENTS.AUCTION_INIT, { ...auctionInit, auctionId: 'auction-2' });
+      events.emit(EVENTS.BID_REQUESTED, {
+        ...bidRequested, auctionId: 'auction-2', bids: [{ ...bidRequested.bids[0], auctionId: 'auction-2' }]
+      });
+
+      // visitor navigates to page B
+      href = 'https://example.com/article-b';
+
+      // auction-3: starts and flushes on page B before auction-2 does
+      events.emit(EVENTS.AUCTION_INIT, { ...auctionInit, auctionId: 'auction-3' });
+      events.emit(EVENTS.BID_REQUESTED, {
+        ...bidRequested, auctionId: 'auction-3', bids: [{ ...bidRequested.bids[0], auctionId: 'auction-3' }]
+      });
+      events.emit(EVENTS.AUCTION_END, { auctionId: 'auction-3' });
+      clock.tick(0);
+
+      // auction-2 (page A) finally flushes, after page B was already counted
+      events.emit(EVENTS.AUCTION_END, { auctionId: 'auction-2' });
+      clock.tick(0);
+
+      const p3 = JSON.parse(server.requests[1].requestBody); // auction-3, page B
+      const p2 = JSON.parse(server.requests[2].requestBody); // auction-2, page A, flushed last
+      expect(p3.bids[0].is_pl).to.equal(true);
+      expect(p2.bids[0].is_pl).to.equal(false);
+
+      // page B must still be the tracked page: another page B auction is not re-counted
+      events.emit(EVENTS.AUCTION_INIT, { ...auctionInit, auctionId: 'auction-4' });
+      events.emit(EVENTS.BID_REQUESTED, {
+        ...bidRequested, auctionId: 'auction-4', bids: [{ ...bidRequested.bids[0], auctionId: 'auction-4' }]
+      });
+      events.emit(EVENTS.AUCTION_END, { auctionId: 'auction-4' });
+      clock.tick(0);
+      const p4 = JSON.parse(server.requests[3].requestBody);
+      expect(p4.bids[0].is_pl).to.equal(false);
+
+      stub.restore();
+    });
   });
 
   // ─── Concurrent auction isolation ─────────────────────────────────────────
@@ -712,7 +962,7 @@ describe('tercept analytics adapter', function () {
       expect(server.requests.length).to.equal(1);
     });
 
-    it('resets firstSent so re-enabled adapter marks first auction as page load', function () {
+    it('resets the page-load tracker so re-enabled adapter marks first auction as page load', function () {
       emitFullAuction();
       clock.tick(0);
       const p1 = JSON.parse(server.requests[0].requestBody);
