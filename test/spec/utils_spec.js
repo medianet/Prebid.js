@@ -1889,6 +1889,21 @@ describe('polite sync helpers', () => {
     expect(fellBack).to.equal(true); // default behavior preserved byte-for-byte
   });
 
+  it('skips the image fallback when a sync is cancelled during fetch', async () => {
+    let current = true;
+    window.fetch.rejects(new Error('network'));
+    const imageSpy = sinon.spy(window, 'Image');
+    try {
+      utils.politeTriggerPixel('https://example.com/pixel', 'include', true, undefined, () => current);
+      sinon.assert.calledOnce(window.fetch);
+      current = false;
+      await Promise.resolve();
+      sinon.assert.notCalled(imageSpy);
+    } finally {
+      imageSpy.restore();
+    }
+  });
+
   it('skips the image fallback for an omit beacon when Request is unavailable', () => {
     window.Request = undefined;
     const imageSpy = sinon.spy(window, 'Image');

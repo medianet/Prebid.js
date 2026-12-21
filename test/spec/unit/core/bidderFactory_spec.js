@@ -218,6 +218,30 @@ describe('bidderFactory', () => {
           });
         });
 
+        ['denied', 'revoked', 'regranted'].forEach(stage => {
+          it(`should finish the bid but skip syncs when consent was ${stage}`, () => {
+            const emit = sandbox.spy(events, 'emit');
+            const bidderDone = sandbox.spy(userSync, 'bidderDone');
+            const request = { bids: [], gdprConsent: { consentString: stage } };
+            const defer = consent => consent === request.gdprConsent && stage === 'denied';
+            config.setConfig({ userSync: { syncEnabled: true, shouldDeferSync: defer } });
+            doneStub.callsFake(() => {
+              if (stage === 'denied') return;
+              config.setConfig({ userSync: { syncEnabled: false, shouldDeferSync: () => true } });
+              if (stage === 'regranted') config.setConfig({ userSync: { syncEnabled: true, shouldDeferSync: defer } });
+            });
+            try {
+              newBidder(spec).callBids(request, addBidResponseStub, doneStub, ajaxStub, onTimelyResponseStub, wrappedCallback);
+              sinon.assert.calledOnce(doneStub);
+              sinon.assert.calledWith(emit, EVENTS.BIDDER_DONE, request);
+              sinon.assert.notCalled(spec.getUserSyncs);
+              sinon.assert.notCalled(bidderDone);
+            } finally {
+              config.setConfig({ userSync: { syncEnabled: true, shouldDeferSync: null } });
+            }
+          });
+        });
+
         [true, false].forEach((coppa) => {
           it(`should pass coppa=${coppa} to getUserSyncs`, () => {
             config.setConfig({ coppa });

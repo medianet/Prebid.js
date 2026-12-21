@@ -1,6 +1,7 @@
 [
 	"userId",
 	"consentManagementTcf",
+	"allowActivities",
 
 	"sharedIdSystem",
 	"id5IdSystem",

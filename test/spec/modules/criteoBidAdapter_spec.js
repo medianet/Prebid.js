@@ -2,7 +2,9 @@ import { expect } from 'chai';
 import { dep, spec, storage } from 'modules/criteoBidAdapter.js';
 import * as utils from 'src/utils.js';
 import * as refererDetection from 'src/refererDetection.js';
+import { userSync } from '../../../src/userSync.js';
 import { config } from '../../../src/config.js';
+import { gdprDataHandler } from '../../../src/adapterManager.js';
 import { BANNER, NATIVE, VIDEO } from '../../../src/mediaTypes.js';
 import { addFPDToBidderRequest } from '../../helpers/fpd.js';
 import 'modules/userId/index.js';
@@ -326,6 +328,24 @@ describe('The Criteo bidding adapter', function () {
 
         done();
       }, 0);
+    });
+
+    it('should ignore a sync response received after purpose one was revoked', function () {
+      randomStub.returns(654322);
+      spec.getUserSyncs(syncOptionsIframeEnabled, undefined, {
+        gdprApplies: true, vendorData: { purpose: { consents: { 1: true } } }
+      });
+      sandbox.stub(gdprDataHandler, 'getConsentData').returns({
+        gdprApplies: true, vendorData: { purpose: { consents: { 1: false } } }
+      });
+
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { requestId: '654322', bundle: 'late', callbacks: ['https://example.com/pixel'] },
+        origin: 'https://gum.criteo.com'
+      }));
+
+      sinon.assert.notCalled(triggerPixelStub);
+      sinon.assert.notCalled(setCookieStub);
     });
 
     it('should stop listening for iframe responses when the sync is cleaned up', function () {
@@ -707,6 +727,20 @@ describe('The Criteo bidding adapter', function () {
     afterEach(function () {
       sandbox?.restore();
       config.resetConfig();
+    });
+
+    it('omits a stored bundle while sync is deferred and keeps the opt-out signal', async () => {
+      const generation = sandbox.stub(userSync, 'getSyncGeneration').returns(null);
+      const cookie = sandbox.stub(storage, 'getCookie');
+      cookie.withArgs('cto_bundle').returns('stored');
+      cookie.withArgs('cto_optout').returns('1');
+      const request = await addFPDToBidderRequest(bidderRequest);
+      const url = spec.buildRequests(defaultBidRequests, request).url;
+      expect(url).not.to.include('&bundle=');
+      expect(url).to.include('&optout=1');
+
+      generation.returns(0);
+      expect(spec.buildRequests(defaultBidRequests, request).url).to.include('&bundle=stored');
     });
 
     it('should properly build a request using random uuid as auction id', async function () {

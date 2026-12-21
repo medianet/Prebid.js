@@ -369,8 +369,9 @@ export function waitForElementToLoad(element, timeout) {
  * @param {string} [referrerPolicy] referrer policy for the request; if omitted, the page's applies
  */
 
-export function politeTriggerPixel(url, credentials = 'include', immediate = false, referrerPolicy = undefined) {
+export function politeTriggerPixel(url, credentials = 'include', immediate = false, referrerPolicy = undefined, isCurrent = () => true) {
   const triggerSync = () => {
+    if (!isCurrent()) return;
     // eslint-disable-next-line no-restricted-properties
     if (window.fetch && window.Request) {
       try {
@@ -382,7 +383,9 @@ export function politeTriggerPixel(url, credentials = 'include', immediate = fal
           ...(referrerPolicy ? { referrerPolicy } : {})
         });
         // eslint-disable-next-line no-restricted-properties
-        window.fetch(request).catch(() => { if (credentials !== 'omit') triggerPixel(url, undefined, undefined, referrerPolicy); });
+        window.fetch(request).catch(() => {
+          if (credentials !== 'omit' && isCurrent()) triggerPixel(url, undefined, undefined, referrerPolicy);
+        });
         return;
       } catch (e) {}
     }

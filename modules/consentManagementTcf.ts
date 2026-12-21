@@ -4,7 +4,7 @@
  * and make it available for any GDPR supported adapters to read/pass this information to
  * their system.
  */
-import { deepSetValue, isStr, logInfo } from '../src/utils.js';
+import { deepSetValue, isStr, logError, logInfo } from '../src/utils.js';
 import { config } from '../src/config.js';
 import { gdprDataHandler } from '../src/adapterManager.js';
 import { registerOrtbProcessor, REQUEST } from '../src/pbjsORTB.js';
@@ -80,7 +80,16 @@ function lookupIabConsent(setProvisionalConsent, cmp) {
             resolve();
           } catch (e) {
             reject(e);
+            return;
           }
+        } else if (tcfData.eventStatus !== 'cmpuishown') {
+          return;
+        }
+
+        try {
+          config.getConfig('userSync.onTcfData')?.(tcfData);
+        } catch (e) {
+          logError('Error notifying userSync of TCF data', e);
         }
       } else {
         reject(Error('CMP unable to register callback function.  Please check CMP setup.'));

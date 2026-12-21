@@ -4,6 +4,8 @@ import {
   createInvisibleIframe, insertElement, runBackgroundTask, waitForElementToLoad
 } from './utils.js';
 import { config } from './config.js';
+import { gdprDataHandler } from './consentHandler.js';
+import type { TCFConsentData } from './types/consent/tcf.d.ts';
 
 import { getCoreStorageManager } from './storageManager.js';
 import { isActivityAllowed, registerActivityControl } from './activities/rules.js';
@@ -49,6 +51,13 @@ export interface UserSyncConfig<P extends string = string> {
    * Enable/disable the user syncing feature. Default: true.
    */
   syncEnabled?: boolean;
+  /**
+   * Skip sync registration while consent is pending or restricted.
+   * Return null when the consent policy does not apply.
+   */
+  shouldDeferSync?: ((consent: TCFConsentData | null) => boolean | null) | null;
+  /** Notify the sync policy even when the TC string has not changed. */
+  onTcfData?: (tcData: TCFConsentData['vendorData']) => void;
   /**
    * Configure lists of adapters to include or exclude their user syncing based on the pixel type (image/iframe).
    */
@@ -158,8 +167,14 @@ export function insertUserSyncIframe(url: string, done?: () => void, timeout?: n
   insertElement(iframe, document, 'html', true);
 }
 
-export function politeInsertUserSyncIframe(url: string, done?: () => void, timeout?: number, onCleanup?: () => void, referrerPolicy?: ReferrerPolicy) {
-  runBackgroundTask(() => internal.insertUserSyncIframe(url, done, timeout, onCleanup, referrerPolicy));
+export function politeInsertUserSyncIframe(url: string, done?: () => void, timeout?: number, onCleanup?: () => void, referrerPolicy?: ReferrerPolicy, isCurrent = () => true) {
+  runBackgroundTask(() => {
+    if (isCurrent()) {
+      internal.insertUserSyncIframe(url, done, timeout, onCleanup, referrerPolicy);
+    } else {
+      cleanupSyncIframe(onCleanup);
+    }
+  });
 }
 
 const loggedRemovalWarnings = new Set<string>();
@@ -282,9 +297,11 @@ export function newUserSync(deps) {
   // A queue of user syncs for each adapter
   // Let getDefaultQueue() set the defaults
   let queue = getDefaultQueue();
+  let syncGeneration = 0;
 
-  // Whether or not user syncs have been trigger on this page load for a specific bidder
-  const hasFiredBidder = new Set();
+  // bidderDone closes registration even if no sync has started yet.
+  const hasFiredBidder = new Set<string>();
+  const startedBidders = new Set<string>();
   // How many bids for each adapter
   let numAdapterBids = {};
 
@@ -296,6 +313,17 @@ export function newUserSync(deps) {
 
   // Use what is in config by default
   let usConfig = deps.config;
+
+  function shouldDeferSync(consent: TCFConsentData | null = gdprDataHandler.getConsentData()) {
+    return usConfig.shouldDeferSync?.(consent);
+  }
+
+  function getSyncGeneration(consent?: TCFConsentData | null) {
+    return shouldDeferSync(consent) ? null : syncGeneration;
+  }
+
+  publicApi.getSyncGeneration = getSyncGeneration;
+
   // Update if it's (re)set
   config.getConfig('userSync', (conf) => {
     // Added this logic for https://github.com/prebid/Prebid.js/issues/4864
@@ -313,6 +341,21 @@ export function newUserSync(deps) {
     }
 
     usConfig = Object.assign(usConfig, conf.userSync);
+    if (usConfig.syncEnabled === false && getSyncGeneration() === null) {
+      // A later opt-in must not revive requests or URLs from the old consent.
+      syncGeneration++;
+      const pending = queue.iframe;
+      queue = getDefaultQueue();
+
+      // Only reopen bidders whose registered syncs were cancelled before dispatch.
+      hasFiredBidder.forEach(bidder => {
+        if (numAdapterBids[bidder] > 0 && !startedBidders.has(bidder)) {
+          hasFiredBidder.delete(bidder);
+          delete numAdapterBids[bidder];
+        }
+      });
+      pending.forEach(([, , onCleanup]) => cleanupSyncIframe(onCleanup));
+    }
   });
 
   deps.regRule(ACTIVITY_SYNC_USER, 'userSync config', (params) => {
@@ -363,6 +406,20 @@ export function newUserSync(deps) {
     queue = getDefaultQueue();
   }
 
+  function syncAllowed(type, bidder, url) {
+    return usConfig.syncEnabled && deps.isAllowed(ACTIVITY_SYNC_USER, activityParams(MODULE_TYPE_BIDDER, bidder, {
+      [ACTIVITY_PARAM_SYNC_TYPE]: type,
+      [ACTIVITY_PARAM_SYNC_URL]: url
+    }));
+  }
+
+  function beginSync(type, bidder, url) {
+    const defer = shouldDeferSync();
+    if (defer || (defer === false && !syncAllowed(type, bidder, url))) return false;
+    startedBidders.add(bidder);
+    return true;
+  }
+
   function forEachFire(queue, fn) {
     // Randomize the order of the pixels before firing
     // This is to avoid giving any bidder who has registered multiple syncs
@@ -384,8 +441,10 @@ export function newUserSync(deps) {
       logMessage(`Invoking image pixel user sync for bidder: ${bidderName}`);
       const referrerPolicy = syncReferrerPolicy(bidderName);
       if (usConfig.usePoliteSync) {
-        politeTriggerPixel(trackingPixelUrl, undefined, undefined, referrerPolicy);
-      } else {
+        const generation = syncGeneration;
+        politeTriggerPixel(trackingPixelUrl, undefined, undefined, referrerPolicy,
+          () => generation === syncGeneration && beginSync('image', bidderName, trackingPixelUrl));
+      } else if (beginSync('image', bidderName, trackingPixelUrl)) {
         triggerPixel(trackingPixelUrl, undefined, undefined, referrerPolicy);
       }
     });
@@ -406,9 +465,13 @@ export function newUserSync(deps) {
       logMessage(`Invoking iframe user sync for bidder: ${bidderName}`);
       const referrerPolicy = syncReferrerPolicy(bidderName);
       if (usConfig.usePoliteSync) {
-        internal.politeInsertUserSyncIframe(iframeUrl, undefined, undefined, onCleanup, referrerPolicy);
-      } else {
+        const generation = syncGeneration;
+        internal.politeInsertUserSyncIframe(iframeUrl, undefined, undefined, onCleanup, referrerPolicy,
+          () => generation === syncGeneration && beginSync('iframe', bidderName, iframeUrl));
+      } else if (beginSync('iframe', bidderName, iframeUrl)) {
         internal.insertUserSyncIframe(iframeUrl, undefined, undefined, onCleanup, referrerPolicy);
+      } else {
+        cleanupSyncIframe(onCleanup);
       }
       // for a bidder, if iframe sync is present then remove image pixel
       removeImagePixelsForBidder(queue, bidderName);
@@ -465,10 +528,7 @@ export function newUserSync(deps) {
       return false;
     }
 
-    return deps.isAllowed(ACTIVITY_SYNC_USER, activityParams(MODULE_TYPE_BIDDER, bidder, {
-      [ACTIVITY_PARAM_SYNC_TYPE]: type,
-      [ACTIVITY_PARAM_SYNC_URL]: url
-    }));
+    return syncAllowed(type, bidder, url);
   }
 
   /**
@@ -574,7 +634,11 @@ export function newUserSync(deps) {
    */
   publicApi.syncUsers = (timeout = 0) => {
     if (timeout) {
-      return setTimeout(fireSyncs, Number(timeout));
+      if (!usConfig.syncEnabled && shouldDeferSync() != null) return;
+      const generation = syncGeneration;
+      return setTimeout(() => {
+        if (generation === syncGeneration) fireSyncs();
+      }, Number(timeout));
     }
     fireSyncs();
   };

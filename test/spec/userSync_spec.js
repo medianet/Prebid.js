@@ -23,7 +23,7 @@ describe('user sync', function () {
   let politeInsertUserSyncIframeStub;
   const idPrefix = 'test-generated-id-';
   let lastId = 0;
-  const defaultUserSyncConfig = config.getConfig('userSync');
+  const defaultUserSyncConfig = { ...config.getConfig('userSync') };
   let regRule, isAllowed;
 
   function mkUserSync(deps) {
@@ -108,6 +108,134 @@ describe('user sync', function () {
     userSync.syncUsers();
     expect(triggerPixelStub.getCall(0)).to.not.be.null;
     expect(triggerPixelStub.getCall(0).args[0]).to.exist.and.to.equal('http://example.com');
+  });
+
+  [undefined, () => null].forEach(shouldDeferSync => {
+    it(`keeps scheduled syncs and the registration-time filter with an ${shouldDeferSync ? 'inactive' : 'absent'} policy`, () => {
+      const userSync = newTestUserSync({ syncEnabled: false, shouldDeferSync });
+      userSync.syncUsers(10);
+      config.setConfig({ userSync: { syncEnabled: true } });
+      userSync.registerSync('image', 'first', 'https://example.com/pixel');
+      config.setConfig({ userSync: { filterSettings: { image: { filter: 'exclude', bidders: ['first'] } } } });
+      clock.tick(11);
+      sinon.assert.calledOnce(triggerPixelStub);
+    });
+  });
+
+  it('should check consent again before dispatch', () => {
+    let defer = false;
+    const userSync = newTestUserSync({ shouldDeferSync: () => defer });
+    userSync.registerSync('image', 'first', 'https://example.com/old');
+    defer = true;
+    userSync.syncUsers();
+    sinon.assert.notCalled(triggerPixelStub);
+  });
+
+  [false, true].forEach(disabled => {
+    it(`should discard queued syncs and timers when consent is revoked while syncs are ${disabled ? 'disabled' : 'enabled'}`, () => {
+      const userSync = newTestUserSync();
+      userSync.registerSync('image', 'first', 'https://example.com/old');
+      userSync.syncUsers(10);
+      if (disabled) config.setConfig({ userSync: { syncEnabled: false } });
+      config.setConfig({ userSync: { syncEnabled: false, shouldDeferSync: () => true } });
+      config.setConfig({ userSync: { syncEnabled: true, shouldDeferSync: null } });
+      userSync.registerSync('image', 'second', 'https://example.com/new');
+      clock.tick(11);
+      sinon.assert.notCalled(triggerPixelStub);
+      userSync.syncUsers();
+      sinon.assert.calledOnce(triggerPixelStub);
+      expect(triggerPixelStub.firstCall.args[0]).to.equal('https://example.com/new');
+    });
+  });
+
+  it('should invalidate a background pixel even after re-enabling syncs', () => {
+    const userSync = newTestUserSync({ usePoliteSync: true });
+    userSync.registerSync('image', 'first', 'https://example.com/old');
+    userSync.syncUsers();
+    const isCurrent = politeTriggerPixelStub.firstCall.args[4];
+    expect(isCurrent()).to.be.true;
+    config.setConfig({ userSync: { syncEnabled: false, shouldDeferSync: () => true } });
+    config.setConfig({ userSync: { syncEnabled: true, shouldDeferSync: null } });
+    expect(isCurrent()).to.be.false;
+  });
+
+  ['queued', 'background'].forEach(stage => {
+    it(`should retry the same bidder after a ${stage} sync was cancelled`, () => {
+      const userSync = newTestUserSync({ syncsPerBidder: 1, usePoliteSync: stage === 'background' });
+      userSync.registerSync('image', 'testBidder', 'https://example.com/old');
+      userSync.bidderDone('testBidder');
+      if (stage === 'background') {
+        politeTriggerPixelStub.resetBehavior();
+        userSync.syncUsers();
+      }
+
+      config.setConfig({ userSync: { syncEnabled: false, shouldDeferSync: () => true } });
+      config.setConfig({ userSync: { syncEnabled: true, shouldDeferSync: null, usePoliteSync: false, syncsPerBidder: 1 } });
+      if (stage === 'background') expect(politeTriggerPixelStub.firstCall.args[4]()).to.be.false;
+      userSync.registerSync('image', 'testBidder', 'https://example.com/new');
+      userSync.syncUsers();
+
+      sinon.assert.calledOnce(triggerPixelStub);
+      expect(triggerPixelStub.firstCall.args[0]).to.equal('https://example.com/new');
+    });
+  });
+
+  it('should preserve bidderDone when a publisher removes a sync restriction', () => {
+    const userSync = newTestUserSync();
+    const unregister = regRule(ACTIVITY_SYNC_USER, 'publisher', () => ({ allow: false }));
+    userSync.registerSync('image', 'testBidder', 'https://example.com/old');
+    userSync.bidderDone('testBidder');
+    unregister();
+    userSync.registerSync('image', 'testBidder', 'https://example.com/new');
+    userSync.syncUsers();
+    sinon.assert.notCalled(triggerPixelStub);
+  });
+
+  it('should keep an empty result closed across a consent change', () => {
+    const userSync = newTestUserSync();
+    userSync.bidderDone('empty');
+    config.setConfig({ userSync: { syncEnabled: false, shouldDeferSync: () => true } });
+    config.setConfig({ userSync: { syncEnabled: true, shouldDeferSync: null } });
+    userSync.registerSync('image', 'empty', 'https://example.com/new');
+    userSync.syncUsers();
+    sinon.assert.notCalled(triggerPixelStub);
+  });
+
+  it('should not reopen registration on ordinary syncEnabled changes', () => {
+    const userSync = newTestUserSync();
+    config.setConfig({ userSync: { syncEnabled: false } });
+    userSync.registerSync('image', 'testBidder', 'https://example.com/old');
+    userSync.bidderDone('testBidder');
+    config.setConfig({ userSync: { syncEnabled: true } });
+    userSync.registerSync('image', 'testBidder', 'https://example.com/new');
+    userSync.syncUsers();
+    sinon.assert.notCalled(triggerPixelStub);
+  });
+
+  it('should not repeat a sync that started before disabling syncs', () => {
+    const userSync = newTestUserSync();
+    userSync.registerSync('image', 'testBidder', 'https://example.com/first');
+    userSync.bidderDone('testBidder');
+    userSync.syncUsers();
+    config.setConfig({ userSync: { syncEnabled: false, shouldDeferSync: () => true } });
+    config.setConfig({ userSync: { syncEnabled: true, shouldDeferSync: null } });
+    userSync.registerSync('image', 'testBidder', 'https://example.com/second');
+    userSync.syncUsers();
+    sinon.assert.calledOnce(triggerPixelStub);
+  });
+
+  it('should finish disabling syncs even if an iframe cleanup throws', () => {
+    const userSync = newTestUserSync({ filterSettings: { iframe: { bidders: '*', filter: 'include' } } });
+    const cleanup = sinon.spy();
+    const failing = sinon.stub().throws(new Error('cleanup'));
+    userSync.registerSync('iframe', 'first', 'https://example.com/first', failing);
+    userSync.registerSync('iframe', 'second', 'https://example.com/second', cleanup);
+    config.setConfig({ userSync: { syncEnabled: false, shouldDeferSync: () => true } });
+    sinon.assert.calledOnce(failing);
+    sinon.assert.calledOnce(cleanup);
+    userSync.registerSync('image', 'third', 'https://example.com/third');
+    userSync.syncUsers();
+    sinon.assert.notCalled(triggerPixelStub);
   });
 
   it('should use politeTriggerPixel for image syncs', function () {

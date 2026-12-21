@@ -672,6 +672,26 @@ describe('consentManagement', function () {
           delete window.__tcfapi;
         });
 
+        it('notifies userSync after storing consent and on UI events without replacing consent', async () => {
+          const data = { gdprApplies: true, tcString: 'abc', eventStatus: 'tcloaded' };
+          const seen = [];
+          config.setConfig({
+            userSync: {
+              onTcfData: tc => seen.push([tc.eventStatus, gdprDataHandler.getConsentData()?.vendorData.cmpStatus])
+            }
+          });
+          cmpStub = sinon.stub(window, '__tcfapi').callsFake((command, version, callback) => {
+            if (command === 'addEventListener') {
+              callback({ ...data, cmpStatus: 'loading' }, true);
+              callback({ ...data, cmpStatus: 'loaded' }, true);
+              callback({ ...data, eventStatus: 'cmpuishown' }, true);
+            }
+          });
+
+          await setConsentConfig(goodConfig);
+          expect(seen).to.deep.equal([['tcloaded', 'loading'], ['tcloaded', 'loaded'], ['cmpuishown', 'loaded']]);
+        });
+
         it('performs lookup check and stores consentData for a valid existing user', async function () {
           const testConsentData = {
             tcString: 'abc12345234',

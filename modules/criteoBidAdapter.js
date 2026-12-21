@@ -1,11 +1,13 @@
 import { deepSetValue, logError, logInfo, logWarn, parseUrl, triggerPixel } from '../src/utils.js';
 import { registerBidder } from '../src/adapters/bidderFactory.js';
 import { BANNER, NATIVE, VIDEO } from '../src/mediaTypes.js';
+import { userSync } from '../src/userSync.js';
 import { getStorageManager } from '../src/storageManager.js';
 import { getRefererInfo } from '../src/refererDetection.js';
 import { activityParams } from '../src/activities/activityParams.js';
 import { MODULE_TYPE_BIDDER } from '../src/activities/modules.js';
 import { hasPurpose1Consent } from '../src/utils/gdpr.js';
+import { gdprDataHandler } from '../src/adapterManager.js';
 import { Renderer } from '../src/Renderer.js';
 import { OUTSTREAM } from '../src/video.js';
 import { ajax } from '../src/ajax.js';
@@ -287,7 +289,7 @@ export const spec = {
           deleteFromAllStorages(BUNDLE_COOKIE_NAME);
 
           saveOnAllStorages(OPTOUT_COOKIE_NAME, true, OPTOUT_RETENTION_TIME_HOUR, refererInfo.domain);
-        } else {
+        } else if (hasPurpose1Consent(gdprDataHandler.getConsentData())) {
           if (response.bundle) {
             saveOnAllStorages(BUNDLE_COOKIE_NAME, response.bundle, GUID_RETENTION_TIME_HOUR, refererInfo.domain);
           }
@@ -532,7 +534,7 @@ function buildCdbUrl(context) {
     url += '&nolog=1';
   }
 
-  const bundle = readFromAllStorages(BUNDLE_COOKIE_NAME);
+  const bundle = userSync.getSyncGeneration() === null ? null : readFromAllStorages(BUNDLE_COOKIE_NAME);
   if (bundle) {
     url += `&bundle=${bundle}`;
   }

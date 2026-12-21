@@ -304,6 +304,7 @@ export function newBidder<B extends BidderCode>(spec: BidderSpec<B>) {
         return;
       }
       const tidGuard = guardTids(bidderRequest);
+      const syncGeneration = userSync.getSyncGeneration(bidderRequest.gdprConsent ?? null);
 
       const adUnitCodesHandled = {};
       function addBidWithCode(adUnitCode: string, bid: Bid, responseMediaType = null) {
@@ -324,6 +325,7 @@ export function newBidder<B extends BidderCode>(spec: BidderSpec<B>) {
         done();
         config.runWithBidder(spec.code, () => {
           events.emit(EVENTS.BIDDER_DONE, bidderRequest);
+          if (syncGeneration === null || syncGeneration !== userSync.getSyncGeneration()) return;
           // a bidder-level `coppa` reaches the request (as `regs.coppa`), but not the global COPPA handler
           registerSyncs(responses, bidderRequest.gdprConsent, bidderRequest.uspConsent, bidderRequest.gppConsent,
             coppaDataHandler.getCoppa() || bidderRequest.ortb2?.regs?.coppa === 1);
