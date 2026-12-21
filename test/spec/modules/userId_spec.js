@@ -1818,6 +1818,35 @@ describe('User ID', function () {
         };
       });
 
+      it('should release pending work and ignore late IDs after explicitly clearing all providers', async () => {
+        startInit();
+        await clearStack();
+        const ids = getGlobal().getUserIdsAsync();
+        config.setConfig({ userSync: { userIds: [], retainConfig: false } });
+        expect(await ids).to.eql({});
+        mockIdCallback.callArg(0, { MOCKID: 'late' });
+        expect(await getGlobal().refreshUserIds()).to.eql({});
+        sinon.assert.calledOnce(mockIdSystem.getId);
+      });
+
+      it('should retain IDs by default, clear them explicitly and restore a provider once', async () => {
+        startInit();
+        await clearStack();
+        mockIdCallback.callArg(0, { MOCKID: 'first' });
+        await clearStack();
+        config.setConfig({ userSync: { userIds: [] } });
+        expect(getGlobal().getUserIds()).to.eql({ mid: 'first' });
+        config.setConfig({ userSync: { userIds: [], retainConfig: false } });
+        expect(getGlobal().getUserIds()).to.eql({});
+        expect(getGlobal().getUserIdsAsEids()).to.eql([]);
+        mockIdSystem.getId = sinon.stub().returns({ id: { MOCKID: 'new' } });
+        const refreshed = getGlobal().refreshUserIds();
+        config.setConfig({ userSync: { userIds: [{ name: 'mockId' }] } });
+        await refreshed;
+        expect(await getGlobal().getUserIdsAsync()).to.eql({ mid: 'new' });
+        sinon.assert.calledOnce(mockIdSystem.getId);
+      });
+
       it('should ignore a callback that completes after a refresh started a newer one', () => {
         startInit();
         const refreshedCallback = sinon.stub();

@@ -438,6 +438,7 @@ function idSystemInitializer({ mkDelay = delay } = {}) {
     }
     names.forEach(add);
     const batch = {
+      isSuperseded,
       settle(name: string) {
         if (work.has(name)) settleWork(work.get(name));
       },
@@ -520,7 +521,12 @@ function idSystemInitializer({ mkDelay = delay } = {}) {
    * with `ready` = true, starts initialization; with `refresh` = true, reinitialize submodules (optionally
    * filtered by `submoduleNames`).
    */
-  return function ({ refresh = false, submoduleNames = null, ready = false, forceNewModuleRefresh = true } = {}) {
+  return function ({ refresh = false, submoduleNames = null, ready = false, forceNewModuleRefresh = true, clear = false } = {}) {
+    if (clear && initialized) {
+      // A removed provider may never call back, including before the first auction ends.
+      done = cancelAndTry(done.catch(() => null));
+      batches.forEach(batch => batch.settleAll());
+    }
     if (ready && !initStarted) {
       initStarted = true;
       startInit.resolve();
@@ -551,7 +557,10 @@ function idSystemInitializer({ mkDelay = delay } = {}) {
         .then(checkRefs(() => {
           const cbModules = initSubmodules(
             initModules,
-            allModules.filter((sm) => submoduleNames == null || submoduleNames.includes(sm.submodule.name)),
+            allModules.filter((sm) =>
+              !refreshBatch.isSuperseded(sm.submodule.name) &&
+              (submoduleNames == null || submoduleNames.includes(sm.submodule.name))
+            ),
             true,
             forceNewModuleRefresh
           ).filter((sm) => {
@@ -1077,10 +1086,24 @@ export type SubmoduleContainer<P extends UserIdProvider> = {
 /**
  * update submodules by validating against existing configs and storage types
  */
-function updateSubmodules(options = {}) {
+function updateSubmodules(options: { retainConfig?: boolean } = {}) {
   updateEIDConfig(submoduleRegistry);
   const configs = getValidSubmoduleConfigs(configRegistry);
   if (!configs.length) {
+    if (options.retainConfig === false && Array.isArray(configRegistry) && !configRegistry.length) {
+      // Config updates can replace containers while their earlier callbacks are still pending.
+      const removed = new Set([...submodules, ...initializedSubmodules.submodules]);
+      submodules.length = 0;
+      initializedSubmodules.reset();
+      initIdSystem({ clear: true });
+      removed.forEach(mod => {
+        mod.callback = mod.idObj = undefined;
+        if (mod.handle) {
+          mod.handle.superseded = true;
+          mod.handle.close();
+        }
+      });
+    }
     return;
   }
 
