@@ -219,16 +219,20 @@ function removeIframeAutomatically(iframe: HTMLIFrameElement) {
   removeSyncIframe(iframe);
 }
 
+function cleanupSyncIframe(onCleanup?: () => void) {
+  try {
+    onCleanup?.();
+  } catch (error) {
+    logError('Error cleaning up user sync iframe', error);
+  }
+}
+
 function removeSyncIframe(iframe: HTMLIFrameElement) {
   const entry = OWN_SYNC_IFRAMES.get(iframe);
   if (entry == null) return;
   OWN_SYNC_IFRAMES.delete(iframe);
   clearTimeout(entry.removalTimer);
-  try {
-    entry.onCleanup?.();
-  } catch (error) {
-    logError('Error cleaning up user sync iframe', error);
-  }
+  cleanupSyncIframe(entry.onCleanup);
   iframe.parentNode?.removeChild(iframe);
   entry.done?.();
 }
@@ -443,6 +447,30 @@ export function newUserSync(deps) {
     return numAdapterBids;
   }
 
+  function isSyncRegistrationAllowed(type, bidder, url) {
+    if (hasFiredBidder.has(bidder)) {
+      logMessage(`already fired syncs for "${bidder}", ignoring registerSync call`);
+      return false;
+    }
+    if (!usConfig.syncEnabled || !isArray(queue[type])) {
+      logWarn(`User sync type "${type}" not supported`);
+      return false;
+    }
+    if (!bidder) {
+      logWarn(`Bidder is required for registering sync`);
+      return false;
+    }
+    if (usConfig.syncsPerBidder !== 0 && Number(numAdapterBids[bidder]) >= usConfig.syncsPerBidder) {
+      logWarn(`Number of user syncs exceeded for "${bidder}"`);
+      return false;
+    }
+
+    return deps.isAllowed(ACTIVITY_SYNC_USER, activityParams(MODULE_TYPE_BIDDER, bidder, {
+      [ACTIVITY_PARAM_SYNC_TYPE]: type,
+      [ACTIVITY_PARAM_SYNC_URL]: url
+    }));
+  }
+
   /**
    * @function registerSync
    * @summary Add sync for this bidder to a queue to be fired later
@@ -450,32 +478,17 @@ export function newUserSync(deps) {
    * @param {string} type The type of the sync including image, iframe
    * @param {string} bidder The name of the adapter. e.g. "rubicon"
    * @param {string} url Either the pixel url or iframe url depending on the type
-   * @param {function} [onCleanup] releases work associated with an iframe when it is removed
+   * @param {function} [onCleanup] releases iframe resources on rejected registration or iframe removal
    * @example <caption>Using Image Sync</caption>
    * // registerSync(type, adapter, pixelUrl)
    * userSync.registerSync('image', 'rubicon', 'http://example.com/pixel')
    */
   publicApi.registerSync = (type, bidder, url, onCleanup) => {
-    if (hasFiredBidder.has(bidder)) {
-      return logMessage(`already fired syncs for "${bidder}", ignoring registerSync call`);
-    }
-    if (!usConfig.syncEnabled || !isArray(queue[type])) {
-      return logWarn(`User sync type "${type}" not supported`);
-    }
-    if (!bidder) {
-      return logWarn(`Bidder is required for registering sync`);
-    }
-    if (usConfig.syncsPerBidder !== 0 && Number(numAdapterBids[bidder]) >= usConfig.syncsPerBidder) {
-      return logWarn(`Number of user syncs exceeded for "${bidder}"`);
-    }
-
-    if (deps.isAllowed(ACTIVITY_SYNC_USER, activityParams(MODULE_TYPE_BIDDER, bidder, {
-      [ACTIVITY_PARAM_SYNC_TYPE]: type,
-      [ACTIVITY_PARAM_SYNC_URL]: url
-    }))) {
-      // the bidder's pixel has passed all checks and is allowed to register
+    if (isSyncRegistrationAllowed(type, bidder, url)) {
       queue[type].push([bidder, url, onCleanup]);
       numAdapterBids = incrementAdapterBids(numAdapterBids, bidder);
+    } else if (type === 'iframe') {
+      cleanupSyncIframe(onCleanup);
     }
   };
 

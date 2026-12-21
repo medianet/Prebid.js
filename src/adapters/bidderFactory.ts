@@ -92,7 +92,7 @@ import { CONSENT_GDPR, CONSENT_GPP, CONSENT_USP, coppaDataHandler, type ConsentD
  *
  * @property {('image'|'iframe')} type The type of user sync to be done.
  * @property {string} url The URL which makes the sync happen.
- * @property {function} [onCleanup] Releases work associated with an iframe when it is removed.
+ * @property {function} [onCleanup] Releases iframe resources on rejected registration or iframe removal.
  */
 
 // common params for all mediaTypes

@@ -75,6 +75,33 @@ describe('user sync', function () {
     config.resetConfig();
   });
 
+  it('should clean up rejected iframe syncs without cleaning up queued ones', () => {
+    const userSync = newTestUserSync({ syncsPerBidder: 1, filterSettings: { iframe: { bidders: '*', filter: 'include' } } });
+    const queued = sinon.spy();
+    const rejected = sinon.spy();
+    const url = 'https://example.com/sync';
+    userSync.registerSync('iframe', 'first', url, queued);
+    userSync.registerSync('iframe', 'first', url, rejected);
+    sinon.assert.calledOnce(rejected);
+    userSync.bidderDone('first');
+    userSync.registerSync('iframe', 'first', url, rejected);
+    sinon.assert.calledTwice(rejected);
+    userSync.registerSync('iframe', '', url, rejected);
+    sinon.assert.calledThrice(rejected);
+    config.setConfig({ userSync: { syncEnabled: false } });
+    userSync.registerSync('iframe', 'second', url, rejected);
+    sinon.assert.callCount(rejected, 4);
+    sinon.assert.notCalled(queued);
+  });
+
+  it('should release iframe resources when an activity rule blocks registration', () => {
+    const userSync = newTestUserSync();
+    regRule(ACTIVITY_SYNC_USER, 'deny sync', () => ({ allow: false }));
+    const cleanup = sinon.spy();
+    userSync.registerSync('iframe', 'bidder', 'https://example.com/sync', cleanup);
+    sinon.assert.calledOnce(cleanup);
+  });
+
   it('should register and fire a pixel URL', function () {
     const userSync = newTestUserSync();
     userSync.registerSync('image', 'testBidder', 'http://example.com');
