@@ -296,7 +296,7 @@ export const id5IdSubmodule = {
    * @param {(Object|undefined)} cacheIdObj
    * @returns {ProviderResponse}
    */
-  getId(submoduleConfig, consentData, cacheIdObj) {
+  getId(submoduleConfig, consentData, cacheIdObj, handle) {
     if (!validateConfig(submoduleConfig)) {
       return undefined;
     }
@@ -307,9 +307,10 @@ export const id5IdSubmodule = {
     }
 
     const resp = function (cbFunction) {
-      const fetchFlow = new IdFetchFlow(submoduleConfig, consentData?.gdpr, cacheIdObj, consentData?.usp, consentData?.gpp);
+      const fetchFlow = new IdFetchFlow(submoduleConfig, consentData?.gdpr, cacheIdObj, consentData?.usp, consentData?.gpp, handle);
       fetchFlow.execute()
         .then(response => {
+          if (handle?.isCurrent?.() === false) return cbFunction();
           cbFunction(createResponse(response, submoduleConfig.params, cacheIdObj));
         })
         .catch(error => {
@@ -331,7 +332,7 @@ export const id5IdSubmodule = {
    * @param {Id5PrebidResponse} cacheIdObj - existing id, if any
    * @return {ProviderResponse} A response object that contains id.
    */
-  extendId(config, consentData, cacheIdObj) {
+  extendId(config, consentData, cacheIdObj, handle) {
     if (!hasWriteConsentToLocalStorage(consentData?.gdpr)) {
       logInfo(LOG_PREFIX + 'No consent given for ID5 local storage writing, skipping nb increment.');
       return { id: cacheIdObj };
@@ -344,7 +345,7 @@ export const id5IdSubmodule = {
       return { id: updatedObject };
     } else {
       logInfo(LOG_PREFIX + ' refreshing ID.  Cached object does not have ID for partner', cacheIdObj);
-      return this.getId(config, consentData, cacheIdObj);
+      return this.getId(config, consentData, cacheIdObj, handle);
     }
   },
   primaryIds: ['id5id', 'trueLinkId'],
@@ -355,7 +356,8 @@ export const id5IdSubmodule = {
 };
 
 export class IdFetchFlow {
-  constructor(submoduleConfig, gdprConsentData, cacheIdObj, usPrivacyData, gppData) {
+  constructor(submoduleConfig, gdprConsentData, cacheIdObj, usPrivacyData, gppData, handle) {
+    this.handle = handle;
     this.submoduleConfig = submoduleConfig;
     this.gdprConsentData = gdprConsentData;
     this.cacheIdObj = isPlainObject(cacheIdObj?.pbjs) ? cacheIdObj.pbjs[submoduleConfig.params.partner] : cacheIdObj;
@@ -368,6 +370,7 @@ export class IdFetchFlow {
    * @returns {Promise<Id5Response>} The result of calling the server side
    */
   async execute() {
+    if (this.handle?.isCurrent?.() === false) return;
     const configCallPromise = this.#callForConfig().catch(error => {
       logWarn(LOG_PREFIX + 'Error while calling config endpoint. Continuing with the default configuration.', error);
       return { fetchCall: { url: `${ID5_DEFAULT_FETCH_URL}/${this.submoduleConfig.params.partner}.json` } };
@@ -376,6 +379,7 @@ export class IdFetchFlow {
       try {
         return await this.#externalModuleFlow(configCallPromise);
       } catch (error) {
+        if (this.handle?.isCurrent?.() === false) return;
         logError(LOG_PREFIX + 'Error while performing ID5 external module flow. Continuing with regular flow.', error);
         return this.#regularFlow(configCallPromise);
       }
@@ -392,6 +396,7 @@ export class IdFetchFlow {
     await loadExternalModule(this.submoduleConfig.params.externalModuleUrl);
     const fetchFlowConfig = await configCallPromise;
 
+    if (this.handle?.isCurrent?.() === false) return;
     return this.#getExternalIntegration().fetchId5Id(fetchFlowConfig, this.submoduleConfig.params, externalModuleRefererInfo(getRefererInfo(activityParams(MODULE_TYPE_UID, 'id5Id'))), this.gdprConsentData, this.usPrivacyData, this.gppData);
   }
 
@@ -401,8 +406,11 @@ export class IdFetchFlow {
 
   async #regularFlow(configCallPromise) {
     const fetchFlowConfig = await configCallPromise;
+    if (this.handle?.isCurrent?.() === false) return;
     const extensionsData = await this.#collectExtensions(fetchFlowConfig);
+    if (this.handle?.isCurrent?.() === false) return;
     const fetchCallResponse = await this.#callId5Fetch(fetchFlowConfig.fetchCall, extensionsData);
+    if (this.handle?.isCurrent?.() === false) return;
     return this.#processFetchCallResponse(fetchCallResponse);
   }
 

@@ -485,6 +485,17 @@ describe('ID5 ID System', function () {
       gppStub?.restore();
     });
 
+    it('should stop after the config response if the invocation was superseded', async () => {
+      const handle = { isCurrent: sinon.stub().returns(true) };
+      const result = id5System.id5IdSubmodule.getId(getId5FetchConfig(), undefined, undefined, handle);
+      const response = new Promise(resolve => result.callback(resolve));
+      const request = await new XhrServerMock(server).expectConfigRequest();
+      handle.isCurrent.returns(false);
+      request.respond(200, responseHeader, JSON.stringify(ID5_API_CONFIG));
+      expect(await response).to.be.undefined;
+      expect(server.requests).to.have.length(1);
+    });
+
     it('should redact the identifying config fields and keep the rest', async function () {
       const xhrServerMock = new XhrServerMock(server);
       const config = getId5FetchConfig();
