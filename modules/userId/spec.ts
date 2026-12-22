@@ -117,6 +117,8 @@ export type ProviderResponse = {
  * clears it.
  */
 export type IdHandle = {
+  /** Whether this invocation is still current. This does not indicate whether its callback has completed. */
+  isCurrent?(): boolean;
   /**
    * The stored ID data, if any.
    */

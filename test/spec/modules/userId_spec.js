@@ -1581,10 +1581,10 @@ describe('User ID', function () {
           expect(read()).to.equal('stored');
         });
 
-        it('should give the submodule storage access only', async () => {
+        it('should expose storage operations and invocation validity only', async () => {
           let handle;
           await run((config, consent, storedId, h) => { handle = h; });
-          expect(Object.keys(handle).sort()).to.eql(['get', 'manage', 'remove', 'set', 'touch']);
+          expect(Object.keys(handle).sort()).to.eql(['get', 'isCurrent', 'manage', 'remove', 'set', 'touch']);
         });
       });
 
@@ -1647,8 +1647,10 @@ describe('User ID', function () {
         }), 'stored');
         await waitFor(() => invocations.length > 0);
         expect(invocations).to.have.length(1);
+        expect(invocations[0].handle.isCurrent()).to.be.true;
         expect(await getGlobal().refreshUserIds()).to.eql({ mid: 'current' });
         const [stale] = invocations;
+        expect(stale.handle.isCurrent()).to.be.false;
         stale.handle.remove();
         stale.setId('stale');
         expect(read()).to.equal('current');

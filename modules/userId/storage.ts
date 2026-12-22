@@ -281,6 +281,7 @@ export function newIdStore(submodule: SubmoduleContainer<UserIdProvider>): IdSto
       }
       const handle: InvocationHandle = {
         view: {
+          isCurrent: () => !isStale(),
           get: () => read(),
           manage: write('manage', () => undefined),
           set: write('set', (value: SerializableId) => {
