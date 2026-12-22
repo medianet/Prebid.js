@@ -1294,6 +1294,35 @@ describe('User ID', function () {
       });
     });
 
+    [
+      { scenario: 'set the current PPID' },
+      { scenario: 'discard the PPID after a source change', userSync: { ppid: 'another.example' } },
+      { scenario: 'discard the PPID after removing all providers', userSync: { ppid: 'pubcid.org', userIds: [], retainConfig: false } }
+    ].forEach(({ scenario, userSync }) => {
+      it(`should ${scenario} when GPT loads late`, async () => {
+        init(config);
+        setSubmoduleRegistry([sharedIdSystemSubmodule]);
+        const gpt = window.googletag;
+        const cmd = [];
+        try {
+          window.googletag = { cmd };
+          config.setConfig({
+            userSync: {
+              ppid: 'pubcid.org',
+              userIds: [{ name: 'pubCommonId', value: { pubcid: 'pubCommon-id-value-pubCommon-id-value' } }]
+            }
+          });
+          await expectImmediateBidHook(() => {}, { adUnits });
+          expect(cmd).not.to.be.empty;
+          if (userSync) config.setConfig({ userSync });
+        } finally {
+          window.googletag = gpt;
+        }
+        cmd.forEach(run => run());
+        expect(gpt._ppid).to.equal(userSync ? undefined : 'pubCommonidvaluepubCommonidvalue');
+      });
+    });
+
     it('should set googletag ppid correctly when prioritized according to config available to core', () => {
       init(config);
       setSubmoduleRegistry([

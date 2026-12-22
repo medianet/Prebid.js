@@ -900,7 +900,9 @@ function updatePPID(priorityMaps) {
         (window as any).googletag = window.googletag || {};
         (window.googletag as any).cmd = window.googletag.cmd || [];
         window.googletag.cmd.push(function() {
-          window.googletag.pubads().setPublisherProvidedId(ppid);
+          if (getPPID() === ppid) {
+            window.googletag.pubads().setPublisherProvidedId(ppid);
+          }
         });
       }
     }
