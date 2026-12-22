@@ -6,7 +6,7 @@
 import { config } from '../../src/config.js';
 import * as events from '../../src/events.js';
 import { addApiMethod, startAuction, type StartAuctionOptions } from '../../src/prebid.js';
-import adapterManager from '../../src/adapterManager.js';
+import adapterManager, { trackUserIdEids } from '../../src/adapterManager.js';
 import { EVENTS } from '../../src/constants.js';
 import { module, ready as hooksReady } from '../../src/hook.js';
 import { EID_CONFIG, getEids } from './eids.js';
@@ -345,11 +345,13 @@ export function enrichEids(ortb2Fragments) {
   const { global: globalMods, bidder: bidderMods } = initializedSubmodules;
   const globalEids = getEids(globalMods);
   if (globalEids.length > 0) {
+    trackUserIdEids(ortb2Fragments, globalEids);
     deepSetValue(globalFpd, 'user.ext.eids', (globalFpd.user?.ext?.eids ?? []).concat(globalEids));
   }
   Object.entries(bidderMods).forEach(([bidder, moduleMap]) => {
     const bidderEids = getEids(moduleMap);
     if (bidderEids.length > 0) {
+      trackUserIdEids(ortb2Fragments, bidderEids);
       deepSetValue(
         bidderFpd,
         `${bidder}.user.ext.eids`,

@@ -8,6 +8,7 @@ import adapterManager, {
   getS2SBidderOwners,
   getS2SBidderSet,
   partitionBidders,
+  trackUserIdEids,
   PARTITIONS
 } from 'src/adapterManager.js';
 import {
@@ -191,6 +192,23 @@ describe('adapterManager tests', function () {
         adapterManager.callBids(adUnits, bidRequests, () => {}, () => {});
         expect(server.requests[0].fetch.request.credentials).to.eql('same-origin');
       });
+    });
+
+    it('still dispatches a queued request without IDs revoked after makeBidRequests', () => {
+      let restricted = false;
+      config.setConfig({ userSync: { shouldDeferSync: () => restricted } });
+      const eids = [{ source: 'example.com', uids: [{ id: 'old' }] }];
+      const fragments = { global: { user: { ext: { eids } } } };
+      trackUserIdEids(fragments, eids);
+      const adUnits = [{ code: 'slot', sizes: [[300, 250]], bids: [{ bidder: 'appnexus' }] }];
+      const requests = adapterManager.makeBidRequests(adUnits, 1, 'auction', 1000, [], fragments);
+      expect(requests[0].ortb2.user.ext.eids).to.deep.equal(eids);
+      restricted = true;
+      adapterManager.callBids(adUnits, requests, () => {}, () => {}, undefined, 1000, () => {}, fragments);
+      sinon.assert.calledOnce(appnexusAdapterMock.callBids);
+      const [request] = appnexusAdapterMock.callBids.firstCall.args;
+      expect(request.ortb2.user.ext.eids).to.be.undefined;
+      expect(request.bids[0].ortb2.user.ext.eids).to.be.undefined;
     });
 
     it('should log an error if a bidder is used that does not exist', function () {

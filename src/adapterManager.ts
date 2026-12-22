@@ -2,6 +2,7 @@
 
 import {
   deepClone,
+  deepEqual,
   flatten,
   generateUUID,
   getBidderCodes,
@@ -27,6 +28,7 @@ import { newBidder } from './adapters/bidderFactory.js';
 import { qualifiedAjaxBuilder } from './ajax.js';
 import { config, RANDOM } from './config.js';
 import { hook } from './hook.js';
+import { userSync } from './userSync.js';
 import {
   type AdUnit,
   type AdUnitBid,
@@ -101,6 +103,47 @@ config.getConfig('s2sConfig', config => {
 });
 // the s2sConfig each S2S bidder request was built for, so that callBids sends it to that server
 const s2sConfigForRequest = new WeakMap<BidderRequest<any>, any>();
+
+// An auction can outlive the consent under which the User ID module enriched it.
+const auctionEids = new WeakMap<ORTBFragments, {
+  generation: number | null;
+  eids: object[];
+}>();
+
+export function trackUserIdEids(fragments: ORTBFragments, eids: object[]) {
+  if (!config.getConfig('userSync.shouldDeferSync')) return;
+
+  let snapshot = auctionEids.get(fragments);
+  if (!snapshot) {
+    snapshot = {
+      generation: userSync.getSyncGeneration(),
+      eids: []
+    };
+    auctionEids.set(fragments, snapshot);
+  }
+  snapshot.eids.push(...eids);
+}
+
+export function removeStaleUserIdEids(fragments: ORTBFragments, requests: BidderRequest<any>[]) {
+  const snapshot = auctionEids.get(fragments);
+  if (!snapshot) return;
+
+  const generation = userSync.getSyncGeneration();
+  if (generation !== null && generation === snapshot.generation) return;
+
+  function removeEids(ortb2: DeepPartial<ORTBRequest>) {
+    const ext = ortb2?.user?.ext;
+    if (!Array.isArray(ext?.eids)) return;
+
+    const eids = ext.eids.filter(eid => !snapshot.eids.some(added => deepEqual(added, eid)));
+    if (eids.length) ext.eids = eids;
+    else delete ext.eids;
+  }
+
+  removeEids(fragments.global);
+  Object.values(fragments.bidder ?? {}).forEach(removeEids);
+  requests.forEach(request => removeEids(request.ortb2));
+}
 
 function isS2SConfigUsable(s2sConfig): boolean {
   const s2sAdapter = _bidderRegistry[s2sConfig.adapter];
@@ -888,6 +931,7 @@ const adapterManager = {
       const adUnitsS2SCopy = serverRequest.adUnitsS2SCopy;
 
       const uniqueServerRequests = serverBidderRequests.filter(serverBidRequest => serverBidRequest.uniquePbsTid === uniquePbsTid);
+      removeStaleUserIdEids(ortb2Fragments, uniqueServerRequests);
       const doneCbs = uniqueServerRequests.map(bidRequest => {
         bidRequest.start = timestamp();
         return function (timedOut, ...args) {
@@ -933,6 +977,7 @@ const adapterManager = {
     });
 
     const clientAdapterCalls = clientBidderRequests.map(bidderRequest => () => {
+      removeStaleUserIdEids(ortb2Fragments, [bidderRequest]);
       bidderRequest.start = timestamp();
       const adapter = _bidderRegistry[bidderRequest.bidderCode];
       config.runWithBidder(bidderRequest.bidderCode, () => {

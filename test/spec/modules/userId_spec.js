@@ -22,6 +22,7 @@ import {
 import { UID1_EIDS } from 'libraries/uid1Eids/uid1Eids.js';
 import { createEidsArray, EID_CONFIG } from 'modules/userId/eids.js';
 import { config } from 'src/config.js';
+import { removeStaleUserIdEids } from 'src/adapterManager.js';
 import * as utils from 'src/utils.js';
 import * as promises from 'src/utils/promise.js';
 import * as events from 'src/events.js';
@@ -4380,6 +4381,34 @@ describe('User ID', function () {
         Object.entries(bidderMappings).map(([bidder, mapping]) => [bidder, { user: { ext: { eids: eidsFrom(mapping) } } }])
       );
     }
+
+    it('removes only module EIDs from a pending auction even after a new grant', async () => {
+      let restricted = false;
+      const shouldDeferSync = () => restricted;
+      config.setConfig({
+        userSync: {
+          shouldDeferSync,
+          userIds: [{ name: 'mockId1Module' }, { name: 'mockId4Module', bidders: ['bidderA'] }]
+        }
+      });
+      await getGlobal().getUserIdsAsync();
+      const publisher = { source: 'mockId1.com', uids: [{ id: 'publisher', atype: 1 }] };
+      const fragments = { global: { user: { ext: { eids: [publisher] } } }, bidder: {} };
+      enrichEids(fragments);
+      const ortb2 = utils.deepClone(utils.mergeDeep({}, fragments.global, fragments.bidder.bidderA));
+      const requests = [{ ortb2 }];
+      removeStaleUserIdEids(fragments, requests);
+      expect(ortb2.user.ext.eids).to.have.length(3);
+
+      restricted = true;
+      config.setConfig({ userSync: { shouldDeferSync, syncEnabled: false, userIds: [], retainConfig: false } });
+      restricted = false;
+      config.setConfig({ userSync: { shouldDeferSync, syncEnabled: true } });
+      removeStaleUserIdEids(fragments, requests);
+      expect(ortb2.user.ext.eids).to.deep.equal([publisher]);
+      expect(fragments.global.user.ext.eids).to.deep.equal([publisher]);
+      expect(fragments.bidder.bidderA.user.ext.eids).to.be.undefined;
+    });
 
     it('should use lower-priority module if higher priority module cannot provide an id', () => {
       idValues.mockId3 = [];

@@ -21,7 +21,7 @@ import { AUDIO, MediaType, VIDEO } from './mediaTypes.js';
 import { auctionManager } from './auctionManager.js';
 import { bidderSettings } from './bidderSettings.js';
 import * as events from './events.js';
-import adapterManager, { activityParams, type BidderRequest, type BidRequest } from './adapterManager.js';
+import adapterManager, { activityParams, removeStaleUserIdEids, type BidderRequest, type BidRequest } from './adapterManager.js';
 import { EVENTS, GRANULARITY_OPTIONS, JSON_MAPPING, REJECTION_REASON, S2S, TARGETING_KEYS } from './constants.js';
 import { defer, PbPromise } from './utils/promise.js';
 import { type Metrics, useMetrics } from './utils/perfMetrics.js';
@@ -400,6 +400,7 @@ export function newAuction({ adUnits, adUnitCodes, callback, cbTimeout, labels, 
     const call = {
       bidRequests,
       run: () => {
+        removeStaleUserIdEids(ortb2Fragments, bidRequests);
         beforeInitAuction(this);
         startAuctionTimer();
 
