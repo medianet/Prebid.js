@@ -1852,8 +1852,10 @@ describe('User ID', function () {
       it('should release pending work and ignore late IDs after explicitly clearing all providers', async () => {
         startInit();
         await clearStack();
+        const handle = mockIdSystem.getId.firstCall.args[3];
         const ids = getGlobal().getUserIdsAsync();
         config.setConfig({ userSync: { userIds: [], retainConfig: false } });
+        expect(handle.isCurrent()).to.be.false;
         expect(await ids).to.eql({});
         mockIdCallback.callArg(0, { MOCKID: 'late' });
         expect(await getGlobal().refreshUserIds()).to.eql({});
@@ -2038,6 +2040,24 @@ describe('User ID', function () {
           expect(await ids).to.deep.equal(getGlobal().getUserIds());
           sinon.assert.calledWith(mockIdSystem.getId, sinon.match.any, sinon.match({
             gdpr: { consentString: 'replacement' }
+          }));
+        });
+
+        it('recovers once when consent arrives after an initial CMP error', async () => {
+          const error = new Error('TCF CMP not found');
+          mockIdCallback.callsFake(cb => cb(MOCK_ID));
+          startInit();
+          const failed = getGlobal().getUserIdsAsync().catch(err => err);
+          await clearStack();
+          gdprDataHandler.error(error);
+          expect(await failed).to.equal(error);
+          sinon.assert.notCalled(mockIdSystem.getId);
+
+          gdprDataHandler.setConsentData({ consentString: 'late' });
+          await getGlobal().getUserIdsAsync();
+          sinon.assert.calledOnce(mockIdSystem.getId);
+          sinon.assert.calledWith(mockIdSystem.getId, sinon.match.any, sinon.match({
+            gdpr: { consentString: 'late' }
           }));
         });
 

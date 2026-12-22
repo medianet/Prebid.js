@@ -173,6 +173,11 @@ function processSubmoduleCallbacks(submodules, cb, onSubmoduleDone?: (name: stri
       onSubmoduleDone?.(submodule.submodule.name);
       done();
     });
+    if (!handle.view.isCurrent()) {
+      submodule.callback = undefined;
+      handle.close();
+      return;
+    }
     function setId(id?: SerializableId) {
       if (handle.managed) {
         handle.setId(id);
@@ -373,7 +378,7 @@ function idSystemInitializer({ mkDelay = delay } = {}) {
   const startCallbacks = defer<void>();
   let cancel;
   let initStarted = false;
-  let initialized = false;
+  let canRefresh = false;
   let initMetrics;
 
   function cancelAndTry(promise) {
@@ -497,13 +502,17 @@ function idSystemInitializer({ mkDelay = delay } = {}) {
   const initChain = PbPromise.all([hooksReady, startInit.promise])
     .then(timeConsent)
     .then(checkRefs(() => {
-      initialized = true;
+      canRefresh = true;
       initSubmodules(initModules, allModules);
       const withCallback = initModules.submodules.filter(item => isFn(item.callback));
       if (withCallback.length) {
         initialBatch = trackBatch(withCallback.map(item => item.submodule.name));
       }
-    }))
+    }), err => {
+      // A late CMP can recover from a failed first lookup through the regular consent refresh.
+      canRefresh = true;
+      throw err;
+    })
     .then(() => startCallbacks.promise.finally(initMetrics.startTiming('userId.callbacks.pending')))
     .then(checkRefs(() => {
       const modWithCb = initModules.submodules.filter(item => isFn(item.callback));
@@ -522,7 +531,7 @@ function idSystemInitializer({ mkDelay = delay } = {}) {
    * filtered by `submoduleNames`).
    */
   return function ({ refresh = false, submoduleNames = null, ready = false, forceNewModuleRefresh = true, clear = false } = {}) {
-    if (clear && initialized) {
+    if (clear && canRefresh) {
       // A removed provider may never call back, including before the first auction ends.
       done = cancelAndTry(done.catch(() => null));
       batches.forEach(batch => batch.settleAll());
@@ -541,7 +550,7 @@ function idSystemInitializer({ mkDelay = delay } = {}) {
         });
       }
     }
-    if (refresh && initialized) {
+    if (refresh && canRefresh) {
       // the API asks for an array, but a single name has always worked
       if (typeof submoduleNames === 'string') submoduleNames = [submoduleNames];
       // When refreshing only some submodules, also wait for callbacks still pending from the others.
@@ -845,7 +854,8 @@ function populateSubmoduleId(submodule: SubmoduleContainer<UserIdProvider>, prio
   }
   // store.handle() also records the new handle as submodule.handle
   const handle = submodule.store.handle({
-    isCurrent: () => priorityMaps === initializedSubmodules,
+    isCurrent: () => priorityMaps === initializedSubmodules &&
+      dep.isAllowed(ACTIVITY_ENRICH_EIDS, activityParams(MODULE_TYPE_UID, submodule.config.name)),
     onChange: () => {
       priorityMaps.refresh();
       updatePPID(priorityMaps);
@@ -1225,7 +1235,9 @@ export function init(config, { mkDelay = delay } = {}) {
   initializedSubmodules = mkPriorityMaps();
   initIdSystem = idSystemInitializer({ mkDelay });
   allConsent.onChange(() => {
-    initIdSystem({ refresh: true });
+    if (submodules.length) {
+      initIdSystem({ refresh: true });
+    }
   });
   if (configListener != null) {
     configListener();
@@ -1252,7 +1264,9 @@ export function init(config, { mkDelay = delay } = {}) {
         if (submodulesToRefresh.length) {
           initIdSystem({ refresh: true, forceNewModuleRefresh: false, submoduleNames: submodulesToRefresh.map(item => item.submodule.name) });
         }
-        initIdSystem({ ready: true });
+        initIdSystem({ ready: true }).catch(err => {
+          if (err !== INIT_CANCELED) logError('Error initializing userId', err);
+        });
       }
     }
   });
