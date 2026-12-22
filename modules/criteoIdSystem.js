@@ -164,12 +164,14 @@ function buildCriteoUsersyncUrl(topUrl, domain, bundle, dnaBundle, areCookiesWri
   return url;
 }
 
-function callSyncPixel(submoduleConfig, domain, pixel) {
+function callSyncPixel(submoduleConfig, domain, pixel, handle) {
+  if (handle?.isCurrent?.() === false) return;
   if (pixel.writeBundleInStorage && pixel.bundlePropertyName && pixel.storageKeyName) {
     ajax(
       pixel.pixelUrl,
       {
         success: response => {
+          if (handle?.isCurrent?.() === false) return;
           if (response) {
             const jsonResponse = safeJSONParse(response);
             if (!isPlainObject(jsonResponse)) {
@@ -193,7 +195,8 @@ function callSyncPixel(submoduleConfig, domain, pixel) {
   }
 }
 
-function callCriteoUserSync(submoduleConfig, parsedCriteoData, callback) {
+function callCriteoUserSync(submoduleConfig, parsedCriteoData, callback, handle) {
+  if (handle?.isCurrent?.() === false) return callback();
   const cw = (submoduleConfig?.storage?.type === undefined || submoduleConfig?.storage?.type === STORAGE_TYPE_COOKIES) && storage.cookiesAreEnabled();
   const lsw = (submoduleConfig?.storage?.type === undefined || submoduleConfig?.storage?.type === STORAGE_TYPE_LOCALSTORAGE) && storage.localStorageIsEnabled();
   const refererInfo = getRefererInfo(activityParams(MODULE_TYPE_UID, bidderCode));
@@ -215,6 +218,7 @@ function callCriteoUserSync(submoduleConfig, parsedCriteoData, callback) {
 
   const callbacks = {
     success: response => {
+      if (handle?.isCurrent?.() === false) return callback();
       const jsonResponse = safeJSONParse(response);
       if (!isPlainObject(jsonResponse)) {
         // An unreadable reply says nothing about the user: keep stored IDs and resolve without one.
@@ -224,7 +228,7 @@ function callCriteoUserSync(submoduleConfig, parsedCriteoData, callback) {
       }
 
       if (jsonResponse.pixels) {
-        jsonResponse.pixels.forEach(pixel => callSyncPixel(submoduleConfig, domain, pixel));
+        jsonResponse.pixels.forEach(pixel => callSyncPixel(submoduleConfig, domain, pixel, handle));
       }
 
       if (jsonResponse.acwsUrl) {
@@ -274,10 +278,10 @@ export const criteoIdSubmodule = {
    * @param {SubmoduleConfig} [submoduleConfig]
    * @returns {{id: string | undefined, callback: function}}
    */
-  getId(submoduleConfig) {
+  getId(submoduleConfig, consentData, storedId, handle) {
     const localData = getCriteoDataFromStorage(submoduleConfig);
 
-    const result = (callback) => callCriteoUserSync(submoduleConfig, localData, callback);
+    const result = (callback) => callCriteoUserSync(submoduleConfig, localData, callback, handle);
 
     return {
       id: localData.bidId,

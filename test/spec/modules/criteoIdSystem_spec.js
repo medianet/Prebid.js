@@ -118,6 +118,20 @@ describe('CriteoId module', function () {
     expect(id).to.deep.equal({ criteoId: '{"criteoId":' });
   });
 
+  it('should ignore pixels and storage in a reply after revocation', () => {
+    const handle = { isCurrent: sinon.stub().returns(true) };
+    const callback = sinon.spy();
+    criteoIdSubmodule.getId({}, undefined, undefined, handle).callback(callback);
+    handle.isCurrent.returns(false);
+    server.requests[0].respond(200, { 'Content-Type': 'application/json' }, JSON.stringify({
+      bidId: 'stale', acwsUrl: 'https://example.test/sync', pixels: [{ pixelUrl: 'https://example.test/pixel' }]
+    }));
+    sinon.assert.calledOnceWithExactly(callback);
+    sinon.assert.notCalled(triggerPixelStub);
+    sinon.assert.notCalled(setCookieStub);
+    sinon.assert.notCalled(setLocalStorageStub);
+  });
+
   it('should call user sync url with the right params', function () {
     getCookieStub.withArgs('cto_bundle').returns('bundle');
     getCookieStub.withArgs('cto_dna_bundle').returns('info');
